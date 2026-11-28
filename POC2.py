@@ -43,9 +43,6 @@ try:
         right_black = (right_sensor.value == 1)
         drop_off_detected = (hall_sensor.value == 1)
         now = time.monotonic()
-        
-        print("Left ", left_sensor.value, "Right ", right_sensor.value, "Hall ", hall_sensor.value)
-            
 
         if left_black and not right_black:
             command = (left_straight - turn_drop, right_straight)
