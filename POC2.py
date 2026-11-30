@@ -1,12 +1,14 @@
 from buildhat import Motor
 from basehat import LineFinder
 from basehat import HallSensor
+from buildhat import ColorSensor
 import time
 
 #CONFIRMED
 right_drive = Motor('A')
 left_drive = Motor('B')
 arm = Motor('D')
+color = ColorSensor('C')
 
 left_sensor = LineFinder(24)
 right_sensor = LineFinder(22)
@@ -37,25 +39,53 @@ try:
     start_time = time.monotonic()
     last_command = None
     cargo_ejected = False
+    turning_left = False
+    turning_right = False
     while True:
         
         left_black = (left_sensor.value == 1)
         right_black = (right_sensor.value == 1)
+        center_black = (color.get_color == "black")
         drop_off_detected = (hall_sensor.value == 1)
         now = time.monotonic()
 
+        if not center_black and not left_black and not right_black:
+            time_last_white = time.monotonic
+
         if left_black and not right_black:
             command = (left_straight - turn_drop, right_straight)
+            turning_left = True
 
         elif right_black and not left_black:
             command = (left_straight, right_straight - turn_drop)
+            turning_right = True
 
-        else:
+        elif center_black and not left_black and not right_black:
             command = (left_straight, right_straight)
 
+        elif not center_black and not left_black and not right_black and (time_last_white - now) == 2:
+            
+            stop_motors()
+            print("Nothing seen in 2 seconds...Stopping")
+
+        
+    
         if command != last_command:
             drive(*command)
-            time.sleep(0.1)
+            if turning_left:
+                while left_black:
+                    time.sleep(0.01)
+                    left_black = (left_sensor.value == 1)
+                    print("Turning Left")
+                turning_left = False
+            elif turning_right:
+                while right_black:
+                    time.sleep(0.01)
+                    right_black = (right_sensor.value == 1)
+                    print("Turning Right")
+                turning_right = False
+            else:
+                time.sleep(0.1)
             last_command = command
             print(f"Left black: {left_black}, Right black: {right_black}, "f"Command: {command}", f"Time {(now - start_time):.2f}")
             
@@ -71,7 +101,6 @@ try:
 
             cargo_ejected = True
             last_command = None
-            white_since = None
         
          
 except KeyboardInterrupt:
