@@ -25,6 +25,10 @@ gap_time = 5
 eject_time = 10
 arm_lift_time = 1
 
+
+site_location = 0
+drop_off_location = 2
+
 # positive values - go forward
 def drive(left_speed, right_speed):
     left_drive.start(left_speed * LEFT_DIRECTION)
@@ -41,32 +45,83 @@ try:
     cargo_ejected = False
     turning_left = False
     turning_right = False
+    last_hall_reading = False
+
     while True:
         
         left_black = (left_sensor.value == 1)
         right_black = (right_sensor.value == 1)
         center_black = (color.get_color == "black")
         drop_off_detected = (hall_sensor.value == 1)
+        
+
+        if drop_off_detected != last_hall_reading and True:
+            site_location += 1
+            last_hall_reading = drop_off_detected
+        
         now = time.monotonic()
 
-        if not center_black and not left_black and not right_black:
-            time_last_white = time.monotonic
 
-        if left_black and not right_black:
-            command = (left_straight - turn_drop, right_straight)
-            turning_left = True
+        if site_location == 0:
+            if not center_black and not left_black and not right_black:
+                time_last_white = time.monotonic
+                command = (left_straight, right_straight)
 
-        elif right_black and not left_black:
-            command = (left_straight, right_straight - turn_drop)
-            turning_right = True
+            if left_black and not right_black and not center_black:
+                command = (left_straight - turn_drop, right_straight)
+                turning_left = True
 
-        elif center_black and not left_black and not right_black:
-            command = (left_straight, right_straight)
+            elif right_black and not left_black and not center_black:
+                command = (left_straight, right_straight - turn_drop)
+                turning_right = True
 
-        elif not center_black and not left_black and not right_black and (time_last_white - now) == 2:
+            elif center_black:
+                command = (left_straight, right_straight)
+
+            elif not center_black and not left_black and not right_black and (time_last_white - now) == 2:
+                
+                stop_motors()
+                print("Nothing seen in 2 seconds...Stopping")
+
+        else:
+            if site_location == drop_off_location:
+                if not center_black and not left_black and not right_black:
+                                time_last_white = time.monotonic
+                                command = (left_straight, right_straight)
+                
+                if left_black and not right_black:
+                                command = (left_straight - turn_drop, right_straight)
+                                turning_left = True
+                
+                elif right_black and not left_black:
+                                command = (left_straight, right_straight - turn_drop)
+                                turning_right = True
+                
+                elif center_black and not (right_black or left_black) :
+                                command = (left_straight, right_straight)
+                
+                elif not center_black and not left_black and not right_black and (time_last_white - now) == 2:
+                                
+                                stop_motors()
+                                print("Nothing seen in 2 seconds...Stopping")
+
+                if not cargo_ejected and (site_location == (drop_off_location + 1) ):
+                            print(f"Ejecting cargo... Hall Sensor? {drop_off_detected}")
+                            stop_motors()
+                
+                            arm.start(arm_speed)
+                            time.sleep(arm_lift_time)
+                            arm.start(-arm_speed)
+                            time.sleep(arm_lift_time)
+                            arm.stop()
+                
+                            cargo_ejected = True
+                            last_command = None
+                        
+
+
             
-            stop_motors()
-            print("Nothing seen in 2 seconds...Stopping")
+
 
         
     
@@ -89,20 +144,8 @@ try:
             last_command = command
             print(f"Left black: {left_black}, Right black: {right_black}, "f"Command: {command}", f"Time {(now - start_time):.2f}")
             
-        if not cargo_ejected and (now - start_time >= eject_time or drop_off_detected):
-            print(f"Ejecting cargo... Hall Sensor? {drop_off_detected}")
-            stop_motors()
-
-            arm.start(arm_speed)
-            time.sleep(arm_lift_time)
-            arm.start(-arm_speed)
-            time.sleep(arm_lift_time)
-            arm.stop()
-
-            cargo_ejected = True
-            last_command = None
         
-         
+    
 except KeyboardInterrupt:
     print("You pressed ctrl+C. Program terminating.")
 finally:
