@@ -18,14 +18,20 @@ ultra_sensor = UltrasonicSensor(23)
 
 LEFT_DIRECTION = -1
 RIGHT_DIRECTION = 1
+WHEEL_ADJUSTMENT_FACTOR = 1.931 #wheel rotation = rover rotation * 1.931
+
+#Desired degrees of rover rotation
+SMALL_TURN = 5    
+MEDIUM_TURN = 10    
+LARGE_TURN = 20  
 
 RUN_LINE_FINDING = 0
 RUN_ARM_TEST = 0
 RUN_HALL_TEST = 0
 RUN_DRIVE_TEST = 1
 
-left_straight = 30
-right_straight = 30
+left_straight = 40
+right_straight = 40
 turn_drop = 10
 arm_speed = -10
 gap_time = 5
@@ -53,7 +59,7 @@ try:
     turning_right = False
     last_hall_reading = False
 
-    #run arm motor
+    #Testing
     if RUN_ARM_TEST:
         arm.start(arm_speed)
         time.sleep(eject_time)
@@ -71,12 +77,8 @@ try:
         
     if RUN_DRIVE_TEST:
         drive(left_straight, right_straight)
-        time.sleep(10)
+        time.sleep(20)
         stop_motors()
-    
-    
-
-    
     
     while RUN_LINE_FINDING:
         
@@ -147,13 +149,6 @@ try:
                 
                             cargo_ejected = True
                             last_command = None
-                        
-
-
-            
-
-
-        
     
         if command != last_command:
             drive(*command)

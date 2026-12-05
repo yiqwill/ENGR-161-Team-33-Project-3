@@ -1,5 +1,10 @@
 """Measure how the ENGR 161 rover's drive motors respond to speed changes."""
 
+#RESULTS - 
+# Approximate time for motor to physical respond to software command ~ 160ms
+# Approximate time for motor to change speed ~ 1 second
+# Speed fluctuations +- 13-14 differential
+
 import csv
 import inspect
 import math
