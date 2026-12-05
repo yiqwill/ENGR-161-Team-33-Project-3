@@ -14,7 +14,7 @@ from itertools import cycle
 from pathlib import Path
 from statistics import mean, median, stdev
 from threading import Event, Lock, Thread, current_thread, main_thread
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import NamedTuple, Optional
 
 
@@ -48,7 +48,7 @@ SELECTED_CASES = tuple(NORMALIZED_CASES)  # Use ("small",) to repeat only the fi
 SPEED_MODES = ("normalized",)  # Use ("normalized", "rpm") for a matched comparison.
 TRIALS_PER_CASE = 3
 MATCH_RPM_TO_NORMALIZED = True
-CONFIRM_BEFORE_MOVEMENT = True
+START_COUNTDOWN_SECONDS = 5
 
 BASELINE_WARMUP_SECONDS = 0.4  # Starts when both initial start() calls return.
 BASELINE_SECONDS = 2.5
@@ -160,6 +160,8 @@ class MotorResult:
 def validate_settings():
     if not SPEED_MODES or not SELECTED_CASES or TRIALS_PER_CASE < 1:
         raise ValueError("Select at least one mode and case, and at least one trial.")
+    if not isinstance(START_COUNTDOWN_SECONDS, int) or START_COUNTDOWN_SECONDS < 0:
+        raise ValueError("Set the startup countdown to a nonnegative whole number of seconds.")
     if len(set(SPEED_MODES)) != len(SPEED_MODES) or any(name not in MODES for name in SPEED_MODES):
         raise ValueError("Choose normalized, rpm, or both without duplicates.")
     if not 0 < RPM_WINDOW_SECONDS < min(BASELINE_SECONDS, LATE_WINDOW_SECONDS):
@@ -713,6 +715,11 @@ def run_experiment(motors, installed):
     if not selected_modes:
         return
 
+    print("Secure the rover or clear its path. The test starts automatically. Press Ctrl+C to cancel.", flush=True)
+    for seconds_left in range(START_COUNTDOWN_SECONDS, 0, -1):
+        print(f"  Starting in {seconds_left}…", flush=True)
+        sleep(1)
+
     directory = LOG_DIR.resolve()
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_%f")
@@ -808,16 +815,6 @@ def main():
               "smoothing delay. API times measure the Python calls separately.")
         if not alarm_available():
             print("Synchronous call deadlines are unavailable in this interpreter. The telemetry watchdog is active.")
-        if CONFIRM_BEFORE_MOVEMENT:
-            print("Secure the rover or clear its path. Press Enter in this Shell to start the motor tests, "
-                  "or type Q and press Enter to cancel.", flush=True)
-            try:
-                if input().strip():
-                    print("Motor test canceled.")
-                    return
-            except EOFError:
-                print("Motor test canceled. Run with an interactive terminal or Thonny Shell.")
-                return
         try:
             run_experiment(motors, installed)
         except HardwareError as exc:

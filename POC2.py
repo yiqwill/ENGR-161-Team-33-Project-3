@@ -2,29 +2,32 @@ from buildhat import Motor
 from basehat import LineFinder
 from basehat import HallSensor
 from buildhat import ColorSensor
+from basehat import UltrasonicSensor
 import time
 
 #CONFIRMED
 right_drive = Motor('A')
 left_drive = Motor('B')
+color_sensor = ColorSensor('C')
 arm = Motor('D')
-color = ColorSensor('C')
 
 left_sensor = LineFinder(5)
 right_sensor = LineFinder(24)
 hall_sensor = HallSensor(26)
+ultra_sensor = UltrasonicSensor(23)
 
 LEFT_DIRECTION = -1
 RIGHT_DIRECTION = 1
 
+RUN_LINE_FINDING = 0
+
 left_straight = 20
 right_straight = 20
-turn_drop = 25
-arm_speed = -100
+turn_drop = 10
+arm_speed = -10
 gap_time = 5
-eject_time = 10
+eject_time = 2
 arm_lift_time = 1
-
 
 site_location = 0
 drop_off_location = 2
@@ -47,7 +50,20 @@ try:
     turning_right = False
     last_hall_reading = False
 
-    while True:
+    #run arm motor
+    arm.start(arm_speed)
+    time.sleep(eject_time)
+    arm.stop()
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    while RUN_LINE_FINDING:
         
         left_black = (left_sensor.value == 1)
         right_black = (right_sensor.value == 1)
@@ -79,7 +95,6 @@ try:
                 command = (left_straight, right_straight)
 
             elif not center_black and not left_black and not right_black and (time_last_white - now) == 2:
-                
                 stop_motors()
                 print("Nothing seen in 2 seconds...Stopping")
 
@@ -128,16 +143,17 @@ try:
         if command != last_command:
             drive(*command)
             if turning_left:
-                while left_black:
+                print("Turning Left")
+                time.sleep(0.5)
+                '''while left_black:
                     time.sleep(0.01)
-                    left_black = (left_sensor.value == 1)
-                    print("Turning Left")
+                    left_black = (left_sensor.value == 1)'''
                 turning_left = False
             elif turning_right:
+                print("Turning Right")
                 while right_black:
                     time.sleep(0.01)
                     right_black = (right_sensor.value == 1)
-                    print("Turning Right")
                 turning_right = False
             else:
                 time.sleep(0.1)
