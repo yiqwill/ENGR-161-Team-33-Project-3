@@ -20,9 +20,12 @@ LEFT_DIRECTION = -1
 RIGHT_DIRECTION = 1
 
 RUN_LINE_FINDING = 0
+RUN_ARM_TEST = 0
+RUN_HALL_TEST = 0
+RUN_DRIVE_TEST = 1
 
-left_straight = 20
-right_straight = 20
+left_straight = 30
+right_straight = 30
 turn_drop = 10
 arm_speed = -10
 gap_time = 5
@@ -51,16 +54,28 @@ try:
     last_hall_reading = False
 
     #run arm motor
-    arm.start(arm_speed)
-    time.sleep(eject_time)
-    arm.stop()
+    if RUN_ARM_TEST:
+        arm.start(arm_speed)
+        time.sleep(eject_time)
+        arm.stop()
+
+    if RUN_HALL_TEST:
+        while True:
+            hall_reading = hall_sensor.value
+            print(f"Hall Sensor Reading: {hall_reading}")
+            if hall_reading != last_hall_reading:
+                site_location += 1
+                last_hall_reading = hall_reading
+                
+            time.sleep(0.1)
+        
+    if RUN_DRIVE_TEST:
+        drive(left_straight, right_straight)
+        time.sleep(10)
+        stop_motors()
     
     
-    
-    
-    
-    
-    
+
     
     
     while RUN_LINE_FINDING:
