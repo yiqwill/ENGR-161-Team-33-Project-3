@@ -10,8 +10,8 @@ left_drive = Motor('B')
 arm = Motor('D')
 color = ColorSensor('C')
 
-left_sensor = LineFinder(24)
-right_sensor = LineFinder(22)
+left_sensor = LineFinder(5)
+right_sensor = LineFinder(24)
 hall_sensor = HallSensor(26)
 
 LEFT_DIRECTION = -1
