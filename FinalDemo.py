@@ -22,16 +22,21 @@ RIGHT_FORWARD_SPEED = 20
 # Turning
 TURN_SPEED = 20
 WHEEL_ADJUSTMENT_FACTOR = 1.931
-SMALL_TURN = 5
-MEDIUM_TURN = 10
-LARGE_TURN = 15
+CONSTANT_TURN = 15
+
+# Experimental variable-turn settings.
+USE_VARIABLE_TURNS = True
+BLACK_REFLECTANCE = 15
+WHITE_REFLECTANCE = 85
+MIN_TURN = 10
+MAX_TURN = 30
 
 # Turn test angles in rover degrees. Positive turns right.
 TURN_TEST_SEQUENCE = (10, -10, 20, -20, 45, -45, 90, -90)
 TURN_TEST_PAUSE = 3.0
 
 # Experimental starting points for physical testing.
-SETTLING_TIME = 0.3
+SETTLING_TIME = 0.05
 SENSOR_POLL_INTERVAL = 0.02
 REFLECTANCE_THRESHOLD = 40
 GAP_TIME = 0.8
@@ -89,8 +94,9 @@ def turn(rover_degrees):
     time.sleep(SETTLING_TIME)
 
 def read_sensors():
-    center_black = color_sensor.get_reflected_light() < REFLECTANCE_THRESHOLD
-    return left_sensor.value == 1, center_black, right_sensor.value == 1
+    reflectance = color_sensor.get_reflected_light()
+    center_black = reflectance < REFLECTANCE_THRESHOLD
+    return left_sensor.value == 1, center_black, right_sensor.value == 1, reflectance
 
 def eject_cargo():
     stop_motors()
@@ -127,7 +133,7 @@ def navigate():
             driving = False
             white_since = None
 
-        left, center, right = read_sensors()
+        left, center, right, reflectance = read_sensors()
         centered = center and not (left or right)
         all_white = not (left or center or right)
 
@@ -152,6 +158,7 @@ def navigate():
         if driving:
             stop_drive()
             driving = False
+            print("Stopping before correction.")
             time.sleep(SETTLING_TIME)
             continue 
 
@@ -160,8 +167,13 @@ def navigate():
             break
 
         # Follow a branch under one side sensor even if the center sees black.
-        step = -LARGE_TURN if left else LARGE_TURN
-        print(f"Correcting {step:+g} degrees.")
+        angle = CONSTANT_TURN
+        if USE_VARIABLE_TURNS:
+            fraction = (reflectance - BLACK_REFLECTANCE) / (WHITE_REFLECTANCE - BLACK_REFLECTANCE)
+            fraction = max(0, min(1, fraction))
+            angle = MIN_TURN + fraction * (MAX_TURN - MIN_TURN)
+        step = -angle if left else angle
+        print(f"Reflectance {reflectance} | Correcting {step:+.1f} degrees.")
         turn(step)
 
 
@@ -188,7 +200,7 @@ try:
     left_motor = Motor('B')
     right_motor = Motor('A')
     color_sensor = ColorSensor('C')
-    #arm = Motor('D')
+    arm = Motor('D')
     left_sensor = LineFinder(5)
     right_sensor = LineFinder(24)
     hall_sensor = HallSensor(26)
