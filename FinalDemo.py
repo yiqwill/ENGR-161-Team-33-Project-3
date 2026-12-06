@@ -1,14 +1,15 @@
 import time
+from threading import Thread
 from basehat import HallSensor, LineFinder, UltrasonicSensor
-from buildhat import ColorSensor, Motor, MotorPair
+from buildhat import ColorSensor, Motor
 
 # Testing settings
 RUN_COLOR_TEST = 0
 RUN_TURN_TEST = 0
-RUN_LINE_FINDING = 0
+RUN_LINE_FINDING = 1
 RUN_ARM_TEST = 0
 RUN_HALL_TEST = 0
-RUN_DRIVE_TEST = 1
+RUN_DRIVE_TEST = 0
 
 # Motor offset
 LEFT_DIRECTION = -1
@@ -23,16 +24,16 @@ TURN_SPEED = 20
 WHEEL_ADJUSTMENT_FACTOR = 1.931
 SMALL_TURN = 5
 MEDIUM_TURN = 10
-LARGE_TURN = 20
+LARGE_TURN = 15
 
 # Turn test angles in rover degrees. Positive turns right.
-TURN_TEST_SEQUENCE = (5, -5, 10, -10, 20, -20, 90, -90)
+TURN_TEST_SEQUENCE = (10, -10, 20, -20, 45, -45, 90, -90)
 TURN_TEST_PAUSE = 3.0
 
 # Experimental starting points for physical testing.
 SETTLING_TIME = 0.3
 SENSOR_POLL_INTERVAL = 0.02
-REFLECTANCE_THRESHOLD = 50
+REFLECTANCE_THRESHOLD = 40
 GAP_TIME = 0.8
 SAMPLE_INTERVAL = 0.1
 TEST_DURATION = 30
@@ -44,15 +45,20 @@ DRIVE_TEST_TIME = 20
 HALL_TEST_POLL_INTERVAL = 0.1
 
 def drive(left_speed, right_speed):
-    drive_motors.start(left_speed * LEFT_DIRECTION, right_speed * RIGHT_DIRECTION)
+    left_motor.start(left_speed * LEFT_DIRECTION)
+    right_motor.start(right_speed * RIGHT_DIRECTION)
 
 def stop_drive():
-    drive_motors.stop()
+    try:
+        if left_motor is not None:
+            left_motor.stop()
+    finally:
+        if right_motor is not None:
+            right_motor.stop()
 
 def stop_motors():
     try:
-        if drive_motors is not None:
-            stop_drive()
+        stop_drive()
     finally:
         if arm is not None:
             arm.stop()
@@ -65,11 +71,21 @@ def turn(rover_degrees):
         direction = 1
     else:
         direction = -1
-    drive_motors.run_for_degrees(
-        wheel_rotation,
-        speedl=direction * TURN_SPEED * LEFT_DIRECTION,
-        speedr=-direction * TURN_SPEED * RIGHT_DIRECTION,
+    # Run both blocking motor commands together and wait before settling.
+    left_turn = Thread(
+        target=left_motor.run_for_degrees,
+        args=(wheel_rotation, direction * TURN_SPEED * LEFT_DIRECTION),
+        daemon=True,
     )
+    right_turn = Thread(
+        target=right_motor.run_for_degrees,
+        args=(wheel_rotation, -direction * TURN_SPEED * RIGHT_DIRECTION),
+        daemon=True,
+    )
+    left_turn.start()
+    right_turn.start()
+    left_turn.join()
+    right_turn.join()
     time.sleep(SETTLING_TIME)
 
 def read_sensors():
@@ -144,65 +160,35 @@ def navigate():
             break
 
         # Follow a branch under one side sensor even if the center sees black.
-        step = -SMALL_TURN if left else SMALL_TURN
+        step = -LARGE_TURN if left else LARGE_TURN
         print(f"Correcting {step:+g} degrees.")
         turn(step)
 
 
-class TurnTestMotorPair(MotorPair):
-    def run_for_degrees(self, degrees, speedl=None, speedr=None):
-        print(f"  Wheel rotation {degrees}° | Motor speeds L {speedl:+g}, R {speedr:+g}")
-        start = time.perf_counter()
-        super().run_for_degrees(degrees, speedl=speedl, speedr=speedr)
-        print(f"  Turn execution {time.perf_counter() - start:.3f} s")
-
-
 def run_turn_test():
-    # MotorPair has no public encoder accessor. Reuse its motors when available.
-    left_motor = getattr(drive_motors, "_leftmotor", None)
-    right_motor = getattr(drive_motors, "_rightmotor", None)
-    left_position = getattr(left_motor, "get_position", None)
-    right_position = getattr(right_motor, "get_position", None)
-    read_encoders = callable(left_position) and callable(right_position)
-    if not read_encoders:
-        print("Encoder readings unavailable through this MotorPair version.")
-
     for number, angle in enumerate(TURN_TEST_SEQUENCE, start=1):
-        if round(abs(angle) * WHEEL_ADJUSTMENT_FACTOR) == 0:
-            print(f"\nTest {number} | {angle:+g}° rounds to zero wheel rotation.")
-            continue
-        direction = "right" if angle > 0 else "left"
-        print(f"\nTest {number} | Rover {abs(angle):g}° {direction}")
-        if read_encoders:
-            left_before = left_position()
-            right_before = right_position()
+        print(f"Commanded turn {angle:+g}°")
         turn(angle)
-        if read_encoders:
-            left_delta = left_position() - left_before
-            right_delta = right_position() - right_before
-            print(f"  Encoder displacement L {left_delta:+g}°, R {right_delta:+g}°")
         if number < len(TURN_TEST_SEQUENCE):
             time.sleep(TURN_TEST_PAUSE)
 
 
 def run_color_test():
     start = time.monotonic()
-    deadline = start + TEST_DURATION
-    while time.monotonic() < deadline:
+    while time.monotonic() - start < TEST_DURATION:
         reflectance = color_sensor.get_reflected_light()
-        elapsed = time.monotonic() - start
         surface = "black" if reflectance < REFLECTANCE_THRESHOLD else "white"
-        print(f"{elapsed:5.2f} s | Reflectance {reflectance:3d} | {surface}")
-        time.sleep(max(0, min(SAMPLE_INTERVAL, deadline - time.monotonic())))
+        print(f"Reflectance {reflectance} | {surface}")
+        time.sleep(SAMPLE_INTERVAL)
 
 
-drive_motors = arm = None
+left_motor = right_motor = arm = None
 try:
     # define our motors and sensors
-    motor_pair_type = TurnTestMotorPair if RUN_TURN_TEST else MotorPair
-    drive_motors = motor_pair_type('B', 'A') #left motor on B, right motor on A
+    left_motor = Motor('B')
+    right_motor = Motor('A')
     color_sensor = ColorSensor('C')
-    arm = Motor('D')
+    #arm = Motor('D')
     left_sensor = LineFinder(5)
     right_sensor = LineFinder(24)
     hall_sensor = HallSensor(26)
@@ -210,28 +196,33 @@ try:
 
     if RUN_COLOR_TEST:
         run_color_test()
-    elif RUN_TURN_TEST:
+
+    if RUN_TURN_TEST:
         run_turn_test()
-    else:
-        if RUN_ARM_TEST:
-            arm.start(ARM_SPEED)
-            time.sleep(ARM_LIFT_TIME)
-            arm.stop()
 
-        if RUN_HALL_TEST:
-            last_hall = hall_sensor.value == 1
-            site_location = 0
-            print(f"Initial Hall reading: {int(last_hall)}")
-            while True:
-                last_hall, site_location = check_hall(last_hall, site_location)
-                time.sleep(HALL_TEST_POLL_INTERVAL)
+    if RUN_ARM_TEST:
+        arm.start(ARM_SPEED)
+        time.sleep(ARM_LIFT_TIME)
+        arm.stop()
 
-        if RUN_DRIVE_TEST:
-            drive(LEFT_FORWARD_SPEED, RIGHT_FORWARD_SPEED)
-            time.sleep(DRIVE_TEST_TIME)
+    if RUN_DRIVE_TEST:
+        drive(LEFT_FORWARD_SPEED, RIGHT_FORWARD_SPEED)
+        time.sleep(DRIVE_TEST_TIME)
+        stop_drive()
 
-        if RUN_LINE_FINDING and not (RUN_ARM_TEST or RUN_HALL_TEST or RUN_DRIVE_TEST):
-            navigate()
+    # Run continuous Hall monitoring after the finite tests.
+    if RUN_HALL_TEST:
+        last_hall = hall_sensor.value == 1
+        site_location = 0
+        print(f"Initial Hall reading: {int(last_hall)}")
+        while True:
+            last_hall, site_location = check_hall(last_hall, site_location)
+            time.sleep(HALL_TEST_POLL_INTERVAL)
+
+    if RUN_LINE_FINDING and not (
+        RUN_COLOR_TEST or RUN_TURN_TEST or RUN_ARM_TEST or RUN_HALL_TEST or RUN_DRIVE_TEST
+    ):
+        navigate()
 except KeyboardInterrupt:
     print("Ctrl+C received. Stopping.")
 finally:
