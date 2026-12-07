@@ -5,9 +5,14 @@ from threading import Event, Thread
 from buildhat import Motor, ColorSensor
 from basehat import LineFinder, HallSensor, UltrasonicSensor
 
-FORWARD_POWER = 0.25
-INNER_TURN_POWER = -0.30
-OUTER_TURN_POWER = 0.80
+LOADED_FORWARD_POWER = 0.30
+LOADED_INNER_TURN_POWER = -0.30
+LOADED_OUTER_TURN_POWER = 0.80
+
+UNLOADED_FORWARD_POWER = 0.25
+UNLOADED_INNER_TURN_POWER = -0.20
+UNLOADED_OUTER_TURN_POWER = 0.60
+
 MIN_TURN_TIME = 0.12
 SENSOR_POLL_INTERVAL = 0.02
 
@@ -23,9 +28,20 @@ DRIVE_TEST_TIME = 10
 
 RUN_EJECT_TEST = 1
 REPOSITION_TIME = 1
+ARM_SPEED = -10
+ARM_TIME = 2
+
+left_sensor = LineFinder(5)
+right_sensor = LineFinder(24)
+ultrasonic_sensor = UltrasonicSensor(23)
+
+left_motor = Motor("B")
+right_motor = Motor("A")
+arm = Motor("D")
 
 
-left_motor = right_motor = last_pwm = None
+cargo_deposited = False
+last_pwm = None
 encoder_sample = previous_sample = None
 stalled_since = boost_until = None
 straight_since = float("-inf")
@@ -64,8 +80,9 @@ def sample_encoders():
 
 def forward_power(now, driving_straight=True):
     global previous_sample, stalled_since, straight_since, boost_until, boost_used
+    base_power = UNLOADED_FORWARD_POWER if cargo_deposited else LOADED_FORWARD_POWER
     if not USE_STALL_BOOST:
-        return FORWARD_POWER
+        return base_power
 
     sample = encoder_sample
     if isinstance(sample, Exception):
@@ -78,7 +95,7 @@ def forward_power(now, driving_straight=True):
     if boost_until is not None and now >= boost_until:
         boost_until = None
         print("Boost ended.")
-        return FORWARD_POWER
+        return base_power
 
     if (
         straight_since is not None
@@ -112,12 +129,14 @@ def forward_power(now, driving_straight=True):
 
     if boost_until is not None:
         return BOOST_POWER
-    return FORWARD_POWER
+    return base_power
 
 
-def navigate(left_sensor, right_sensor):
+def navigate():
     direction, turn_until = "straight", 0.0
     while True:
+        check_ultrasonic()
+        
         left_black, right_black = left_sensor.value == 1, right_sensor.value == 1
         now = time.monotonic()
         if left_black and not right_black:
@@ -136,10 +155,16 @@ def navigate(left_sensor, right_sensor):
         power = forward_power(now, direction == "straight")
         if power is None:
             return
+        if cargo_deposited:
+            inner_power = UNLOADED_INNER_TURN_POWER
+            outer_power = UNLOADED_OUTER_TURN_POWER
+        else:
+            inner_power = LOADED_INNER_TURN_POWER
+            outer_power = LOADED_OUTER_TURN_POWER
         if direction == "left":
-            drive(INNER_TURN_POWER, OUTER_TURN_POWER)
+            drive(inner_power, outer_power)
         elif direction == "right":
-            drive(OUTER_TURN_POWER, INNER_TURN_POWER)
+            drive(outer_power, inner_power)
         else:
             drive(power, power)
         time.sleep(SENSOR_POLL_INTERVAL)
@@ -154,17 +179,55 @@ def run_drive_test():
         drive(power, power)
         time.sleep(min(SENSOR_POLL_INTERVAL, max(0, deadline - time.monotonic())))
 
+
 def eject_cargo():
-    drive(FORWARD_POWER, FORWARD_POWER)
+    global cargo_deposited
+    power = UNLOADED_FORWARD_POWER if cargo_deposited else LOADED_FORWARD_POWER
+    drive(power, power)
     time.sleep(REPOSITION_TIME)
-    
-    
+    drive(0, 0)
+
+    arm.start(ARM_SPEED)
+    time.sleep(ARM_TIME)
+    arm.start(-ARM_SPEED)
+    time.sleep(ARM_TIME)
+    arm.stop()
+
+    drive(-power, -power)
+    time.sleep(REPOSITION_TIME)
+    drive(0, 0)
+    cargo_deposited = True
+
+
+def check_ultrasonic():
+    distance = ultrasonic_sensor.distance()
+    if distance is not None and 0 < distance < 10:
+        drive(0, 0)
+        print("Obstacle detected. Stopping.")
+
+        while True:
+            time.sleep(0.1)
+            distance = ultrasonic_sensor.distance()
+
+            if distance is not None and distance >= 15:
+                break
+
+        print("Path cleared. Resuming.")
+        return True
+    return False
+
 
 if __name__ == "__main__":
     try:
-        left_motor = Motor("B")
-        right_motor = Motor("A")
-        limit = max(FORWARD_POWER, BOOST_POWER, abs(INNER_TURN_POWER), abs(OUTER_TURN_POWER))
+        limit = max(
+            BOOST_POWER,
+            LOADED_FORWARD_POWER,
+            abs(LOADED_INNER_TURN_POWER),
+            abs(LOADED_OUTER_TURN_POWER),
+            UNLOADED_FORWARD_POWER,
+            abs(UNLOADED_INNER_TURN_POWER),
+            abs(UNLOADED_OUTER_TURN_POWER),
+        )
         left_motor.plimit(limit)
         right_motor.plimit(limit)
         if USE_STALL_BOOST:
@@ -172,10 +235,11 @@ if __name__ == "__main__":
 
         if RUN_DRIVE_TEST:
             run_drive_test()
-        if RUN_EJECT_TEST:
-            
+        elif RUN_EJECT_TEST:
+            eject_cargo()
+            navigate()
         else:
-            navigate(LineFinder(5), LineFinder(24))
+            navigate()
     except KeyboardInterrupt:
         pass
     finally:
