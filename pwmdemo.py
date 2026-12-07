@@ -5,7 +5,7 @@ from threading import Event, Thread
 from buildhat import Motor, ColorSensor
 from basehat import LineFinder, HallSensor, UltrasonicSensor
 
-LOADED_FORWARD_POWER = 0.30
+LOADED_FORWARD_POWER = 0.40
 LOADED_INNER_TURN_POWER = -0.30
 LOADED_OUTER_TURN_POWER = 0.80
 
@@ -19,26 +19,43 @@ SENSOR_POLL_INTERVAL = 0.02
 USE_STALL_BOOST = True
 BOOST_POWER = 0.80
 BOOST_DURATION = 0.60
+
 STALL_THRESHOLD = 3  # Encoder degrees per sample
 STALL_DETECTION_TIME = 0.20
 ENCODER_SAMPLE_INTERVAL = 0.10
 
-RUN_DRIVE_TEST = 0
+RUN_DRIVE_TEST = False
 DRIVE_TEST_TIME = 10
 
-RUN_EJECT_TEST = 1
+TARGET_SITE = 2
+EJECT_MAGNET = min(TARGET_SITE + 1, 3)
+magnets_detected = 0
+previous_magnet = False
+
+RUN_EJECT_TEST = False
 REPOSITION_TIME = 1
 ARM_SPEED = -10
 ARM_TIME = 2
+SHAKE_COUNT = 3
+SHAKE_POWER = 0.50
+SHAKE_TIME = 0.20
+
+BRANCH_APPROACH_TIME = 1.0
+BRANCH_TURN_TIME = 1.0
+BRANCH_SKIP_TIME = 1.0
+
+OBSTACLE_DISTANCE = 15  # cm
+
+DROP_OFF_LOCATION = 2 # 1, 2, or 3
 
 left_sensor = LineFinder(5)
 right_sensor = LineFinder(24)
 ultrasonic_sensor = UltrasonicSensor(23)
+hall_sensor = HallSensor(26)
 
 left_motor = Motor("B")
 right_motor = Motor("A")
 arm = Motor("D")
-
 
 cargo_deposited = False
 last_pwm = None
@@ -110,7 +127,7 @@ def forward_power(now, driving_straight=True):
             stalled_since = None
         elif (
             abs(positions[0] - before[1][0]) > STALL_THRESHOLD
-            or abs(positions[1] - before[1][1]) > STALL_THRESHOLD
+            and abs(positions[1] - before[1][1]) > STALL_THRESHOLD # was or before.
         ):
             stalled_since = None
             boost_used = False
@@ -136,7 +153,7 @@ def navigate():
     direction, turn_until = "straight", 0.0
     while True:
         check_ultrasonic()
-        
+        check_hall()
         left_black, right_black = left_sensor.value == 1, right_sensor.value == 1
         now = time.monotonic()
         if left_black and not right_black:
@@ -179,10 +196,38 @@ def run_drive_test():
         drive(power, power)
         time.sleep(min(SENSOR_POLL_INTERVAL, max(0, deadline - time.monotonic())))
 
+def check_hall():
+    global magnets_detected, previous_magnet
+    magnet_detected = hall_sensor.value == 1
+    new_magnet = magnet_detected and not previous_magnet
+    previous_magnet = magnet_detected
+    
+    if TARGET_SITE == 1:
+        if new_magnet and not cargo_deposited:
+            magnets_detected += 1
+            print("Magnet count:", magnets_detected)
+            if magnets_detected == 1:
+                take_branch()
+            elif magnets_detected == 2:
+                eject_cargo()
+
+    if TARGET_SITE == 2:
+        if new_magnet and not cargo_deposited:
+            magnets_detected += 1
+            print("Magnet count:", magnets_detected)
+            if magnets_detected == 1:
+                take_branch()
+            elif magnets_detected == 2:
+                eject_cargo()
+        
+    if TARGET_SITE == 3:
+        print("Magnet count:", magnets_detected);
+    
+    
 
 def eject_cargo():
     global cargo_deposited
-    power = UNLOADED_FORWARD_POWER if cargo_deposited else LOADED_FORWARD_POWER
+    power = LOADED_FORWARD_POWER
     drive(power, power)
     time.sleep(REPOSITION_TIME)
     drive(0, 0)
@@ -192,24 +237,40 @@ def eject_cargo():
     arm.start(-ARM_SPEED)
     time.sleep(ARM_TIME)
     arm.stop()
-
-    drive(-power, -power)
-    time.sleep(REPOSITION_TIME)
+    
+    # Shake to release stuck cargo
+    for i in range(SHAKE_COUNT):
+        drive(SHAKE_POWER, SHAKE_POWER)
+        time.sleep(SHAKE_TIME)
+        drive(-SHAKE_POWER, -SHAKE_POWER)
+        time.sleep(SHAKE_TIME)
     drive(0, 0)
     cargo_deposited = True
+    
+def take_branch():
+    drive(LOADED_FORWARD_POWER, LOADED_FORWARD_POWER)
+    time.sleep(BRANCH_APPROACH_TIME)
 
+    drive(LOADED_OUTER_TURN_POWER, LOADED_INNER_TURN_POWER)
+    time.sleep(BRANCH_TURN_TIME)
+
+
+def skip_branch():
+    drive(LOADED_FORWARD_POWER, LOADED_FORWARD_POWER)
+    time.sleep(BRANCH_SKIP_TIME)
+    
 
 def check_ultrasonic():
-    distance = ultrasonic_sensor.distance()
-    if distance is not None and 0 < distance < 10:
+    distance = ultrasonic_sensor.getDist
+    if distance is not None and 0 < distance < OBSTACLE_DISTANCE:
         drive(0, 0)
         print("Obstacle detected. Stopping.")
 
         while True:
             time.sleep(0.1)
-            distance = ultrasonic_sensor.distance()
+            distance = ultrasonic_sensor.getDist
 
-            if distance is not None and distance >= 15:
+            if distance is not None and distance >= OBSTACLE_DISTANCE:
                 break
 
         print("Path cleared. Resuming.")
