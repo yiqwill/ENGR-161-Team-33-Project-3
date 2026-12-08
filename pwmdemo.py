@@ -5,29 +5,48 @@ from threading import Event, Thread
 from buildhat import Motor, ColorSensor
 from basehat import LineFinder, HallSensor, UltrasonicSensor
 
-LOADED_FORWARD_POWER = 0.40
+LOADED_FORWARD_POWER = 0.30
 LOADED_INNER_TURN_POWER = -0.30
-LOADED_OUTER_TURN_POWER = 0.80
+LOADED_OUTER_TURN_POWER = 0.8
 
-UNLOADED_FORWARD_POWER = 0.25
+UNLOADED_FORWARD_POWER = 0.20
 UNLOADED_INNER_TURN_POWER = -0.20
 UNLOADED_OUTER_TURN_POWER = 0.60
 
 MIN_TURN_TIME = 0.12
 SENSOR_POLL_INTERVAL = 0.02
 
-USE_STALL_BOOST = True
-BOOST_POWER = 0.80
-BOOST_DURATION = 0.60
+USE_STALL_BOOST = False
+BUMP_BOOST_POWER = 0.80
+BUMP_BOOST_DURATION = 0.60
 
-STALL_THRESHOLD = 3  # Encoder degrees per sample
+HILL_BOOST_POWER = 1
+HILL_BOOST_DURATION = 0.5
+
+USE_TIMERS = True
+HILL_BOOST_TIME = 10 # Seconds of navigation time
+CARGO_EJECT_TIME = 50
+
+navigation_started_at = None
+timed_hill_started = False
+timed_hill_active = False
+
+STALL_THRESHOLD = 5  # Encoder degrees per sample
 STALL_DETECTION_TIME = 0.20
 ENCODER_SAMPLE_INTERVAL = 0.10
+
+boost_count = 0
+boost_until = None
+waiting_for_movement = False
+encoder_sample = None
+previous_sample = None
+stalled_since = None
+stop_sampling = Event()
 
 RUN_DRIVE_TEST = False
 DRIVE_TEST_TIME = 10
 
-TARGET_SITE = 2
+TARGET_SITE = 1
 EJECT_MAGNET = min(TARGET_SITE + 1, 3)
 magnets_detected = 0
 previous_magnet = False
@@ -44,30 +63,45 @@ BRANCH_APPROACH_TIME = 1.0
 BRANCH_TURN_TIME = 1.0
 BRANCH_SKIP_TIME = 1.0
 
+USE_HALL_SENSOR = False
+
+SITE_1_INTERSECTION = 2
+SITE_2_INTERSECTION = 3
+SITE_3_INTERSECTION = 4  # Cargo marker on the default path
+
+INTERSECTION_COOLDOWN = 0.5
+CARGO_EJECT_DELAY = 6
+
+intersection_count = 0
+previous_double_black = False
+last_intersection_time = float("-inf")
+branch_selected = False
+branch_entered_at = None
+
 OBSTACLE_DISTANCE = 15  # cm
 
 DROP_OFF_LOCATION = 2 # 1, 2, or 3
 
 left_sensor = LineFinder(5)
 right_sensor = LineFinder(24)
-ultrasonic_sensor = UltrasonicSensor(23)
+ultrasonic_sensor = UltrasonicSensor(18)
 hall_sensor = HallSensor(26)
+
 
 left_motor = Motor("B")
 right_motor = Motor("A")
 arm = Motor("D")
 
+
 cargo_deposited = False
 last_pwm = None
-encoder_sample = previous_sample = None
-stalled_since = boost_until = None
-straight_since = float("-inf")
-boost_used = False
-stop_sampling = Event()
 
 
 def drive(left_power, right_power):
     global last_pwm
+    # Discard stop samples, including those from cargo ejection.
+    if left_power == 0 and right_power == 0:
+        reset_stall_detection()
     pwm = -left_power, right_power
     if pwm != last_pwm:
         left_motor.pwm(pwm[0])
@@ -95,68 +129,196 @@ def sample_encoders():
         stop_sampling.wait(max(0, ENCODER_SAMPLE_INTERVAL - elapsed))
 
 
-def forward_power(now, driving_straight=True):
-    global previous_sample, stalled_since, straight_since, boost_until, boost_used
-    base_power = UNLOADED_FORWARD_POWER if cargo_deposited else LOADED_FORWARD_POWER
-    if not USE_STALL_BOOST:
-        return base_power
+def reset_stall_detection():
+    global previous_sample, stalled_since
+    previous_sample = None
+    stalled_since = None
+
+
+def forward_power(now):
+    global boost_count, boost_until, waiting_for_movement
+    global previous_sample, stalled_since
+    global timed_hill_active
+
+    if cargo_deposited:
+        power = UNLOADED_FORWARD_POWER
+    else:
+        power = LOADED_FORWARD_POWER
+
+    if not USE_STALL_BOOST and not timed_hill_active:
+        return power
+
+    if boost_until is not None and now >= boost_until:
+        boost_until = None
+        timed_hill_active = False
+        reset_stall_detection()
+        print("Boost ended.")
+
+    if boost_until is not None:
+        if boost_count == 1 and not timed_hill_active:
+            power = BUMP_BOOST_POWER
+        else:
+            return HILL_BOOST_POWER
+    elif not USE_STALL_BOOST or boost_count >= 2:
+        return power
+    elif navigation_started_at is not None and boost_count == 1:
+        return power
 
     sample = encoder_sample
     if isinstance(sample, Exception):
         raise sample
-    if not driving_straight:
-        previous_sample = stalled_since = straight_since = None
-    elif straight_since is None:
-        straight_since = now
 
-    if boost_until is not None and now >= boost_until:
-        boost_until = None
-        print("Boost ended.")
-        return base_power
+    # Start fresh after an intentional stop or an expired boost.
+    if previous_sample is None:
+        previous_sample = now, None
+        return power
 
+    if sample is None:
+        return power
+
+    sampled_at, positions = sample
+    earlier_time, earlier_positions = previous_sample
+    if sampled_at <= earlier_time:
+        return power
+
+    previous_sample = sample
     if (
-        straight_since is not None
-        and sample is not None
-        and sample[0] >= straight_since
-        and sample != previous_sample
+        earlier_positions is None
+        or positions is None
+        or sampled_at - earlier_time >= 2 * ENCODER_SAMPLE_INTERVAL
     ):
-        before = previous_sample
-        previous_sample = sample
-        sampled_at, positions = sample
-        if before is None or before[1] is None or positions is None:
-            stalled_since = None
-        elif (
-            abs(positions[0] - before[1][0]) > STALL_THRESHOLD
-            and abs(positions[1] - before[1][1]) > STALL_THRESHOLD # was or before.
-        ):
-            stalled_since = None
-            boost_used = False
-        elif sampled_at - before[0] >= 2 * ENCODER_SAMPLE_INTERVAL:
-            stalled_since = None
-        else:
-            if stalled_since is None:
-                stalled_since = before[0]
-            if boost_until is None and sampled_at - stalled_since >= STALL_DETECTION_TIME:
-                if boost_used:
-                    print("Stall persisted after the boost. Stopping.")
-                    return None
-                boost_used = True
-                boost_until = now + BOOST_DURATION
-                print("Stall detected. Boost started.")
+        stalled_since = None
+        return power
 
-    if boost_until is not None:
-        return BOOST_POWER
-    return base_power
+    left_movement = abs(positions[0] - earlier_positions[0])
+    right_movement = abs(positions[1] - earlier_positions[1])
+    if left_movement > STALL_THRESHOLD or right_movement > STALL_THRESHOLD:
+        # Movement during or after the bump can rearm stall detection.
+        waiting_for_movement = False
+        stalled_since = None
+        return power
+
+    if boost_until is not None or waiting_for_movement:
+        return power
+
+    if stalled_since is None:
+        stalled_since = earlier_time
+    if sampled_at - stalled_since < STALL_DETECTION_TIME:
+        return power
+
+    boost_count += 1
+    waiting_for_movement = True
+    if boost_count == 1:
+        boost_until = now + BUMP_BOOST_DURATION
+        print("Stall detected. Bump boost started.")
+        return BUMP_BOOST_POWER
+
+    boost_until = now + HILL_BOOST_DURATION
+    print("Stall detected. Hill boost started.")
+    return HILL_BOOST_POWER
+
+
+def check_timers(now):
+    # Return True when cargo ejection ends navigation.
+    global navigation_started_at, boost_until, timed_hill_started, timed_hill_active
+
+    # Cargo ejection takes priority over either boost.
+    if now >= navigation_started_at + CARGO_EJECT_TIME:
+        navigation_started_at = None
+        boost_until = None
+        timed_hill_active = False
+        drive(0, 0)
+        if not cargo_deposited:
+            eject_cargo()
+        drive(0, 0)
+        return True
+
+    if not timed_hill_started and now >= navigation_started_at + HILL_BOOST_TIME:
+        timed_hill_started = True
+        timed_hill_active = True
+        boost_until = now + HILL_BOOST_DURATION
+        print("Timer reached. Hill boost started.")
+    return False
+
+
+def check_intersection(double_black, now, target_intersection):
+    global intersection_count, previous_double_black, last_intersection_time
+    global branch_selected, branch_entered_at
+
+    if double_black and not previous_double_black:
+        if now >= last_intersection_time + INTERSECTION_COOLDOWN:
+            intersection_count += 1
+            last_intersection_time = now
+            print("Intersection count:", intersection_count)
+            if not branch_selected and intersection_count == target_intersection:
+                branch_selected = True
+    previous_double_black = double_black
+
+    if branch_selected and intersection_count == target_intersection:
+        # A flicker within the cooldown still belongs to this intersection.
+        if double_black:
+            branch_entered_at = None
+            return TARGET_SITE in (1, 2)
+        if branch_entered_at is None:
+            branch_entered_at = now
+    return False
 
 
 def navigate():
+    global navigation_started_at, timed_hill_started
+
+    if USE_TIMERS:
+        navigation_started_at = time.monotonic()
+        timed_hill_started = False
+
+    target_intersection = None
+    if not USE_HALL_SENSOR:
+        if TARGET_SITE == 1:
+            target_intersection = SITE_1_INTERSECTION
+        elif TARGET_SITE == 2:
+            target_intersection = SITE_2_INTERSECTION
+        elif TARGET_SITE == 3:
+            target_intersection = SITE_3_INTERSECTION
+
     direction, turn_until = "straight", 0.0
     while True:
-        check_ultrasonic()
-        check_hall()
+        #check_ultrasonic()
+        if USE_TIMERS and check_timers(time.monotonic()):
+            return
+        if USE_HALL_SENSOR and not timed_hill_active:
+            check_hall()
+            if USE_TIMERS and navigation_started_at is None:
+                # The cargo timer fired during a branch.
+                return
+        if (
+            not USE_HALL_SENSOR
+            and not USE_TIMERS
+            and not cargo_deposited
+            and branch_entered_at is not None
+            and time.monotonic() >= branch_entered_at + CARGO_EJECT_DELAY
+        ):
+            eject_cargo()
+            continue
+        power = forward_power(time.monotonic())
+        if boost_until is not None:
+            # Drive straight from the first boost command until it expires.
+            direction, turn_until = "straight", 0.0
+            drive(power, power)
+            time.sleep(SENSOR_POLL_INTERVAL)
+            continue
+
         left_black, right_black = left_sensor.value == 1, right_sensor.value == 1
         now = time.monotonic()
-        if left_black and not right_black:
+        prefer_right = False
+        if not USE_HALL_SENSOR:
+            prefer_right = check_intersection(left_black and right_black, now, target_intersection)
+        if USE_TIMERS:
+            now -= navigation_started_at
+        if left_black and right_black:
+            steering = "left"
+            if prefer_right:
+                steering = "right"
+        elif left_black:
             steering = "left"
         elif right_black and not left_black:
             steering = "right"
@@ -169,9 +331,6 @@ def navigate():
             if direction != "straight":
                 turn_until = now + MIN_TURN_TIME
 
-        power = forward_power(now, direction == "straight")
-        if power is None:
-            return
         if cargo_deposited:
             inner_power = UNLOADED_INNER_TURN_POWER
             outer_power = UNLOADED_OUTER_TURN_POWER
@@ -190,11 +349,14 @@ def navigate():
 def run_drive_test():
     deadline = time.monotonic() + DRIVE_TEST_TIME
     while time.monotonic() < deadline:
-        power = forward_power(time.monotonic())
-        if power is None or time.monotonic() >= deadline:
+        check_ultrasonic(deadline)
+        now = time.monotonic()
+        if now >= deadline:
             return
+        power = forward_power(now)
         drive(power, power)
         time.sleep(min(SENSOR_POLL_INTERVAL, max(0, deadline - time.monotonic())))
+
 
 def check_hall():
     global magnets_detected, previous_magnet
@@ -202,13 +364,15 @@ def check_hall():
     new_magnet = magnet_detected and not previous_magnet
     previous_magnet = magnet_detected
     
+    #print(f"{magnet_detected}, {magnets_detected}")
+
     if TARGET_SITE == 1:
         if new_magnet and not cargo_deposited:
             magnets_detected += 1
             print("Magnet count:", magnets_detected)
             if magnets_detected == 1:
                 take_branch()
-            elif magnets_detected == 2:
+            elif magnets_detected == 2 and not USE_TIMERS:
                 eject_cargo()
 
     if TARGET_SITE == 2:
@@ -216,13 +380,24 @@ def check_hall():
             magnets_detected += 1
             print("Magnet count:", magnets_detected)
             if magnets_detected == 1:
+                skip_branch()
+            if magnets_detected == 2:
                 take_branch()
-            elif magnets_detected == 2:
+            elif magnets_detected == 3 and not USE_TIMERS:
                 eject_cargo()
         
     if TARGET_SITE == 3:
-        print("Magnet count:", magnets_detected);
-    
+        if new_magnet and not cargo_deposited:
+            magnets_detected += 1
+            print("Magnet count:", magnets_detected)
+            if magnets_detected == 1:
+                skip_branch()
+            elif magnets_detected == 2:
+                skip_branch()
+            elif magnets_detected == 3 and not USE_TIMERS:
+                eject_cargo()
+
+
     
 
 def eject_cargo():
@@ -248,31 +423,70 @@ def eject_cargo():
     cargo_deposited = True
     
 def take_branch():
-    drive(LOADED_FORWARD_POWER, LOADED_FORWARD_POWER)
-    time.sleep(BRANCH_APPROACH_TIME)
-
-    drive(LOADED_OUTER_TURN_POWER, LOADED_INNER_TURN_POWER)
-    time.sleep(BRANCH_TURN_TIME)
+    if drive_branch(LOADED_FORWARD_POWER, LOADED_FORWARD_POWER, BRANCH_APPROACH_TIME):
+        drive_branch(LOADED_OUTER_TURN_POWER, LOADED_INNER_TURN_POWER, BRANCH_TURN_TIME)
 
 
 def skip_branch():
-    drive(LOADED_FORWARD_POWER, LOADED_FORWARD_POWER)
-    time.sleep(BRANCH_SKIP_TIME)
+    drive_branch(LOADED_FORWARD_POWER, LOADED_FORWARD_POWER, BRANCH_SKIP_TIME)
+
+
+def drive_branch(left_power, right_power, duration):
+    if navigation_started_at is None:
+        drive(left_power, right_power)
+        time.sleep(duration)
+        return True
+
+    # Let a timer interrupt a timed-mode branch maneuver.
+    branch_until = time.monotonic() - navigation_started_at + duration
+    while True:
+        remaining = navigation_started_at + branch_until - time.monotonic()
+        if remaining <= 0:
+            return True
+        drive(left_power, right_power)
+        time.sleep(min(SENSOR_POLL_INTERVAL, remaining))
+        check_ultrasonic()
+        if check_timers(time.monotonic()) or timed_hill_active:
+            return False
     
 
-def check_ultrasonic():
+def check_ultrasonic(deadline=None):
+    global navigation_started_at, boost_until
+    global last_intersection_time, branch_entered_at
+
     distance = ultrasonic_sensor.getDist
+    #print(f"Ultradist: {distance}")
     if distance is not None and 0 < distance < OBSTACLE_DISTANCE:
         drive(0, 0)
+        obstacle_stopped_at = None
+        if navigation_started_at is not None or not USE_HALL_SENSOR:
+            obstacle_stopped_at = time.monotonic()
         print("Obstacle detected. Stopping.")
 
         while True:
-            time.sleep(0.1)
+            wait_time = 0.1
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return True
+                wait_time = min(wait_time, remaining)
+            time.sleep(wait_time)
             distance = ultrasonic_sensor.getDist
 
             if distance is not None and distance >= OBSTACLE_DISTANCE:
                 break
 
+        if obstacle_stopped_at is not None:
+            # Pause navigation and any boost until the path clears.
+            stopped_for = time.monotonic() - obstacle_stopped_at
+            if navigation_started_at is not None:
+                navigation_started_at += stopped_for
+                if boost_until is not None:
+                    boost_until += stopped_for
+            if not USE_HALL_SENSOR:
+                last_intersection_time += stopped_for
+                if branch_entered_at is not None:
+                    branch_entered_at += stopped_for
         print("Path cleared. Resuming.")
         return True
     return False
@@ -281,7 +495,8 @@ def check_ultrasonic():
 if __name__ == "__main__":
     try:
         limit = max(
-            BOOST_POWER,
+            BUMP_BOOST_POWER,
+            HILL_BOOST_POWER,
             LOADED_FORWARD_POWER,
             abs(LOADED_INNER_TURN_POWER),
             abs(LOADED_OUTER_TURN_POWER),
